@@ -47,7 +47,7 @@ RSpec.describe DiscourseSuggestedEdits::SuggestionsController do
     messages.find { |message| message.data[:type] == "suggested_edit_resolved" }
   end
 
-  describe "POST /suggested-edits/suggestions" do
+  describe "#create" do
     it "requires login" do
       post "/suggested-edits/suggestions.json",
            params: {
@@ -138,92 +138,107 @@ RSpec.describe DiscourseSuggestedEdits::SuggestionsController do
         }",
       )
     end
-  end
 
-  describe "create and revise rate limits" do
-    before do
-      RateLimiter.enable
-      SiteSetting.suggested_edits_max_creates_per_minute = 1
-      SiteSetting.suggested_edits_max_revisions_per_minute = 1
-    end
+    describe "create and revise rate limits" do
+      before do
+        RateLimiter.enable
+        SiteSetting.suggested_edits_max_creates_per_minute = 1
+        SiteSetting.suggested_edits_max_revisions_per_minute = 1
+      end
 
-    after { RateLimiter.disable }
+      after { RateLimiter.disable }
 
-    it "rate limits suggestion creation per user" do
-      limited_user = Fabricate(:user, groups: [suggest_group])
-      second_topic = Fabricate(:topic, category: category, tags: [tag])
-      second_post = Fabricate(:post, topic: second_topic, post_number: 1, raw: "Second post.\n")
+      it "rate limits suggestion creation per user" do
+        limited_user = Fabricate(:user, groups: [suggest_group])
+        second_topic = Fabricate(:topic, category: category, tags: [tag])
+        second_post = Fabricate(:post, topic: second_topic, post_number: 1, raw: "Second post.\n")
 
-      sign_in(limited_user)
+        sign_in(limited_user)
 
-      post "/suggested-edits/suggestions.json",
-           params: {
-             post_id: first_post.id,
-             raw: "First suggestion.\n",
-           }
-      expect(response.status).to eq(201)
+        post "/suggested-edits/suggestions.json",
+             params: {
+               post_id: first_post.id,
+               raw: "First suggestion.\n",
+             }
+        expect(response.status).to eq(201)
 
-      post "/suggested-edits/suggestions.json",
-           params: {
-             post_id: second_post.id,
-             raw: "Second suggestion.\n",
-           }
+        post "/suggested-edits/suggestions.json",
+             params: {
+               post_id: second_post.id,
+               raw: "Second suggestion.\n",
+             }
 
-      expect(response.status).to eq(429)
-      expect(response.headers["Retry-After"]).to be_present
-    end
-
-    it "rate limits suggestion revisions per user" do
-      limited_user = Fabricate(:user, groups: [suggest_group])
-      suggestion = create_suggestion!(user: limited_user)
-
-      sign_in(limited_user)
-
-      put "/suggested-edits/suggestions/#{suggestion.id}.json", params: { raw: "First revision.\n" }
-      expect(response.status).to eq(200)
-
-      put "/suggested-edits/suggestions/#{suggestion.id}.json",
-          params: {
-            raw: "Second revision.\n",
-          }
-
-      expect(response.status).to eq(429)
-      expect(response.headers["Retry-After"]).to be_present
+        expect(response.status).to eq(429)
+        expect(response.headers["Retry-After"]).to be_present
+      end
     end
   end
 
-  describe "PUT /suggested-edits/suggestions/:id" do
-    fab!(:suggestion) { create_suggestion!(user: suggester) }
+  describe "#update" do
+    context "with a pending suggestion" do
+      fab!(:suggestion) { create_suggestion!(user: suggester) }
 
-    it "allows the suggester to revise" do
-      sign_in(suggester)
+      it "allows the suggester to revise" do
+        sign_in(suggester)
 
-      put "/suggested-edits/suggestions/#{suggestion.id}.json",
-          params: {
-            raw: "Revised content.\n",
-          }
+        put "/suggested-edits/suggestions/#{suggestion.id}.json",
+            params: {
+              raw: "Revised content.\n",
+            }
 
-      expect(response.status).to eq(200)
-      expect(response.parsed_body.dig("suggested_edit", "raw_suggestion")).to eq(
-        "Revised content.\n",
-      )
+        expect(response.status).to eq(200)
+        expect(response.parsed_body.dig("suggested_edit", "raw_suggestion")).to eq(
+          "Revised content.\n",
+        )
+      end
+
+      it "rejects overlong reasons" do
+        sign_in(suggester)
+
+        put "/suggested-edits/suggestions/#{suggestion.id}.json",
+            params: {
+              raw: "Revised content.\n",
+              reason: "a" * 1001,
+            }
+
+        expect(response.status).to eq(400)
+        expect(response.parsed_body["errors"].first).to include("too long")
+      end
     end
 
-    it "rejects overlong reasons" do
-      sign_in(suggester)
+    describe "create and revise rate limits" do
+      before do
+        RateLimiter.enable
+        SiteSetting.suggested_edits_max_creates_per_minute = 1
+        SiteSetting.suggested_edits_max_revisions_per_minute = 1
+      end
 
-      put "/suggested-edits/suggestions/#{suggestion.id}.json",
-          params: {
-            raw: "Revised content.\n",
-            reason: "a" * 1001,
-          }
+      after { RateLimiter.disable }
 
-      expect(response.status).to eq(400)
-      expect(response.parsed_body["errors"].first).to include("too long")
+      it "rate limits suggestion revisions per user" do
+        limited_user = Fabricate(:user, groups: [suggest_group])
+        suggestion = create_suggestion!(user: limited_user)
+
+        sign_in(limited_user)
+
+        put "/suggested-edits/suggestions/#{suggestion.id}.json",
+            params: {
+              raw: "First revision.\n",
+            }
+        expect(response.status).to eq(200)
+
+        put "/suggested-edits/suggestions/#{suggestion.id}.json",
+            params: {
+              raw: "Second revision.\n",
+            }
+
+        expect(response.status).to eq(429)
+        expect(response.headers["Retry-After"]).to be_present
+      end
     end
   end
 
-  describe "DELETE /suggested-edits/suggestions/:id" do
+  describe "#destroy" do
     fab!(:suggestion) { create_suggestion!(user: suggester) }
 
     it "returns 204 on success" do
@@ -260,7 +275,7 @@ RSpec.describe DiscourseSuggestedEdits::SuggestionsController do
     end
   end
 
-  describe "GET /suggested-edits/suggestions" do
+  describe "#index" do
     fab!(:suggestion) { create_suggestion!(user: suggester) }
 
     it "lists pending suggestions for reviewers" do
@@ -283,7 +298,7 @@ RSpec.describe DiscourseSuggestedEdits::SuggestionsController do
     end
   end
 
-  describe "GET /suggested-edits/suggestions/:id" do
+  describe "#show" do
     fab!(:suggestion) { create_suggestion!(user: suggester) }
 
     it "returns the suggestion for reviewers" do
@@ -481,65 +496,63 @@ RSpec.describe DiscourseSuggestedEdits::SuggestionsController do
       expect(change["context_before"]).to end_with("\n\n")
       expect(change["context_after"]).to start_with("\n")
     end
-  end
 
-  describe "rendered preview rate limiting" do
-    fab!(:suggestion) { create_suggestion!(user: suggester) }
+    describe "rendered preview rate limiting" do
+      before { RateLimiter.enable }
+      after { RateLimiter.disable }
 
-    before { RateLimiter.enable }
-    after { RateLimiter.disable }
+      it "rate limits preview renders per reviewer" do
+        preview_reviewer = Fabricate(:user, groups: [review_group])
+        sign_in(preview_reviewer)
 
-    it "rate limits preview renders per reviewer" do
-      preview_reviewer = Fabricate(:user, groups: [review_group])
-      sign_in(preview_reviewer)
-
-      stub_const(described_class, :RENDERED_PREVIEW_MAX_PER_MINUTE, 1) do
-        get "/suggested-edits/suggestions/#{suggestion.id}.json",
-            params: {
-              include_rendered_preview: true,
-            }
-        expect(response.status).to eq(200)
-
-        get "/suggested-edits/suggestions/#{suggestion.id}.json",
-            params: {
-              include_rendered_preview: true,
-            }
-
-        expect(response.status).to eq(429)
-        expect(response.headers["Retry-After"]).to be_present
-      end
-    end
-
-    it "does not rate limit show requests without a rendered preview" do
-      preview_reviewer = Fabricate(:user, groups: [review_group])
-      sign_in(preview_reviewer)
-
-      stub_const(described_class, :RENDERED_PREVIEW_MAX_PER_MINUTE, 1) do
-        2.times do
-          get "/suggested-edits/suggestions/#{suggestion.id}.json"
+        stub_const(described_class, :RENDERED_PREVIEW_MAX_PER_MINUTE, 1) do
+          get "/suggested-edits/suggestions/#{suggestion.id}.json",
+              params: {
+                include_rendered_preview: true,
+              }
           expect(response.status).to eq(200)
-        end
-      end
-    end
 
-    it "does not rate limit preview requests from users who cannot review" do
-      sign_in(suggester)
-
-      stub_const(described_class, :RENDERED_PREVIEW_MAX_PER_MINUTE, 1) do
-        2.times do
           get "/suggested-edits/suggestions/#{suggestion.id}.json",
               params: {
                 include_rendered_preview: true,
               }
 
-          expect(response.status).to eq(200)
-          expect(response.parsed_body["suggested_edit"]).not_to have_key("rendered_preview")
+          expect(response.status).to eq(429)
+          expect(response.headers["Retry-After"]).to be_present
+        end
+      end
+
+      it "does not rate limit show requests without a rendered preview" do
+        preview_reviewer = Fabricate(:user, groups: [review_group])
+        sign_in(preview_reviewer)
+
+        stub_const(described_class, :RENDERED_PREVIEW_MAX_PER_MINUTE, 1) do
+          2.times do
+            get "/suggested-edits/suggestions/#{suggestion.id}.json"
+            expect(response.status).to eq(200)
+          end
+        end
+      end
+
+      it "does not rate limit preview requests from users who cannot review" do
+        sign_in(suggester)
+
+        stub_const(described_class, :RENDERED_PREVIEW_MAX_PER_MINUTE, 1) do
+          2.times do
+            get "/suggested-edits/suggestions/#{suggestion.id}.json",
+                params: {
+                  include_rendered_preview: true,
+                }
+
+            expect(response.status).to eq(200)
+            expect(response.parsed_body["suggested_edit"]).not_to have_key("rendered_preview")
+          end
         end
       end
     end
   end
 
-  describe "PUT /suggested-edits/suggestions/:id/apply" do
+  describe "#apply" do
     fab!(:suggestion) { create_suggestion!(user: suggester, raw: "New content here.\n") }
 
     it "applies accepted changes and attributes the edit to the suggester" do
@@ -663,7 +676,7 @@ RSpec.describe DiscourseSuggestedEdits::SuggestionsController do
     end
   end
 
-  describe "PUT /suggested-edits/suggestions/:id/dismiss" do
+  describe "#dismiss" do
     fab!(:suggestion) { create_suggestion!(user: suggester) }
 
     it "returns 204 on success" do
