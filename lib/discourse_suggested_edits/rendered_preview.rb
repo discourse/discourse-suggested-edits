@@ -253,7 +253,17 @@ module DiscourseSuggestedEdits
     end
 
     def cooking_options
-      (@post.cooking_options || {}).symbolize_keys.merge(topic_id: @post.topic_id)
+      (@post.cooking_options || {}).symbolize_keys.merge(
+        topic_id: @post.topic_id,
+        # Post cooking normally hides hashtags the topic audience cannot see.
+        # Previews compare writer permissions, so keep hashtags those writers resolve.
+        hashtag_destination: writer_hashtag_destination,
+      )
+    end
+
+    def writer_hashtag_destination
+      @writer_hashtag_destination ||=
+        Struct.new(:hashtag_audience).new(HashtagAudience.unrestricted)
     end
 
     def neutralize_embeds(html)
